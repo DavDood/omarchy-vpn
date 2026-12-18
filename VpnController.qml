@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell.Io
 import "model/Shared.js" as Shared
+import "recovery" as Recovery
 
 // Owns every VPN backend, decides which one the panel is looking at, and polls
 // the detected ones. The panel talks to `active` and never to a specific tool.
@@ -230,7 +231,7 @@ Item {
     if (!backend) return
     cancelPending()
     clearNotice()
-    backend.disconnect()
+    Recovery.ProtonResume.beforeManualAction(function() { backend.disconnect() })
   }
 
   // A warning about the connect that is about to run, kept here rather than on
@@ -264,6 +265,11 @@ Item {
   }
 
   function runExclusive(backend, action) {
+    if (Recovery.ProtonResume.worker.running) cancelPending()
+    Recovery.ProtonResume.beforeManualAction(function() { root.startExclusive(backend, action) })
+  }
+
+  function startExclusive(backend, action) {
     clearNotice()
 
     var others = otherConnected(backend)
@@ -359,6 +365,7 @@ Item {
   ProtonBackend {
     id: proton
     settings: root.settings
+    shown: !root.isHidden("proton")
   }
 
   MullvadBackend {

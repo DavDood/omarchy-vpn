@@ -232,3 +232,72 @@ test("protonProbe never asks a signed-out CLI", () => {
   eq(probe({ signedOut: true, raw: "ProtonVPN CH#1:activated", lastTunnel: "" }), { statusDue: false, lastTunnel: "" })
   eq(probe({ signedOut: true, exitCode: 1, sinceStatus: 99, lastTunnel: null }), { statusDue: false, lastTunnel: null })
 })
+
+const sessionId = "00000000-1111-4222-8333-444444444444"
+const sleepTunnel = "ProtonVPN IE#81:activated:" + sessionId
+
+test("wake recovery remembers one activated Proton session by UUID", () => {
+  eq(Proton.protonResumeSession(sleepTunnel), { server: "IE#81", uuid: sessionId })
+  eq(Proton.protonTunnel(sleepTunnel), "ProtonVPN IE#81:activated")
+  for (const text of ["", sleepTunnel.replace("activated", "deactivating"),
+    sleepTunnel + "\n" + sleepTunnel, sleepTunnel.replace(sessionId, "unknown"),
+    sleepTunnel.replace("IE#81", "Connection"), sleepTunnel.replace("IE", "<img>")]) {
+    eq(Proton.protonResumeSession(text), null)
+  }
+})
+
+test("only the current status command's explicit expiration warrants disconnect", () => {
+  const expired = "2026-12-18T11:38:21.071431+00:00 | proton.vpn.connection.states:404 | WARNING | Reached connection error state: ExpiredCertificate (None)"
+  eq(Proton.protonCertificateExpired(expired), true)
+  eq(Proton.protonCertificateExpired("WARNING | CREDENTIALS.CERTIFICATE:REQUIRE_REFRESH | Current certificate will expire."), false)
+  eq(Proton.protonCertificateExpired("Status: Connected"), false)
+  eq(Proton.protonResumeNext("check", 124, true, 1), "disconnect")
+  eq(Proton.protonResumeNext("check", 0, false, 1), "idle")
+  eq(Proton.protonResumeNext("check", 124, false, 1), "unchecked")
+})
+
+test("wake recovery is bounded and a changed target supersedes every step", () => {
+  const next = (step, code, attempts = 1) => Proton.protonResumeNext(step, code, false, attempts)
+  eq(next("route", 1), "route")
+  eq(next("route", 1, 20), "unavailable")
+  eq(next("route", 0), "check")
+  eq(next("disconnect", 1), "failed")
+  eq(next("disconnect", 0), "connect")
+  eq(next("connect", 1), "connect")
+  eq(next("connect", 1, 2), "failed")
+  eq(next("connect", 0), "verify")
+  eq(next("verify", 1), "verify")
+  eq(next("verify", 1, 2), "failed")
+  eq(next("verify", 0), "done")
+  for (const step of ["check", "disconnect", "connect", "verify"]) eq(next(step, 77), "idle")
+})
+
+test("recovery commands recheck the live session immediately before acting", () => {
+  const fs = require("fs")
+  const path = require("path")
+  const { spawnSync } = require("child_process")
+  const dir = fs.mkdtempSync(path.join(require("os").tmpdir(), "proton-resume-"))
+  try {
+    fs.writeFileSync(path.join(dir, "nmcli"), '#!/bin/sh\nprintf "%s\\n" "$SNAPSHOT"\n', { mode: 0o700 })
+    for (const tool of ["protonvpn", "curl"]) {
+      fs.writeFileSync(path.join(dir, tool), '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o700 })
+    }
+    const run = (step, snapshot) => {
+      const result = spawnSync("bash", [path.join(__dirname, "../../bin/proton-resume-step"), step, "IE#81", sessionId], {
+        env: { ...process.env, PATH: dir + ":" + process.env.PATH, SNAPSHOT: snapshot }, encoding: "utf8"
+      })
+      return [result.status, result.stdout.trim().split("\n").filter(Boolean)]
+    }
+    const old = sleepTunnel + ":proton0"
+    const replacement = old.replace(sessionId, "00000000-0000-4000-8000-000000000000")
+    eq(run("check", old), [0, ["--verbose", "status"]])
+    eq(run("disconnect", old), [0, ["disconnect"]])
+    for (const snapshot of ["", replacement, old + "\n" + replacement]) eq(run("disconnect", snapshot), [77, []])
+    eq(run("connect", old.replace("activated", "deactivating")), [75, []])
+    eq(run("connect", replacement), [77, []])
+    eq(run("connect", ""), [0, ["connect", "IE#81"]])
+    eq(run("verify", replacement)[1].includes("if!proton0"), true)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})

@@ -20,6 +20,7 @@
     "defaultSection": "right",
     "defaults": {
       "refreshIntervalSec": 15,
+      "recoverProtonAfterSleep": true,
       "preferredBackend": "Auto",
       "favoriteCountries": "CH,NL,US",
       "hiddenBackends": "",
@@ -34,6 +35,13 @@
         "max": 600,
         "step": 5,
         "defaultValue": 15
+      },
+      {
+        "key": "recoverProtonAfterSleep",
+        "type": "boolean",
+        "label": "Recover expired Proton VPN sessions after sleep",
+        "defaultValue": true,
+        "description": "Reconnect the same server on a confirmed certificate error. Proton's configured kill switch governs traffic during reconnection. Verify the recovered tunnel using checkip.amazonaws.com."
       },
       {
         "key": "preferredBackend",

@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# A bounded I/O step for ProtonResume.qml. The caller holds the panel's Proton
+# CLI lock across the identity check and command, including across monitors.
+set -eu
+export LC_ALL=C
+step=$1 server=$2 uuid=$3
+
+if [[ $step == route ]]; then
+  devices=$(nmcli -w 3 -t -f TYPE,STATE,DEVICE device status)
+  while IFS=: read -r type state dev; do
+    case "$type:$state" in wifi:connected|ethernet:connected) ;; *) continue ;; esac
+    if [[ -n $(ip -4 route show default dev "$dev") || -n $(ip -6 route show default dev "$dev") ]]; then
+      exit 0
+    fi
+  done <<< "$devices"
+  exit 1
+fi
+
+# Avoid parsing or executing a profile name as shell text. Ambiguous, absent,
+# activating or replaced profiles are a no-op, including between queued steps.
+active=$(nmcli -w 3 -t -f NAME,STATE,UUID,DEVICE connection show --active)
+tunnel=$(grep '^ProtonVPN ' <<< "$active" || :)
+case "$step" in
+  check|disconnect)
+    [[ $tunnel != *$'\n'* && $tunnel == "ProtonVPN $server:activated:$uuid:"* ]] || exit 77
+    if [[ $step == check ]]; then exec timeout -k 2 15 protonvpn --verbose status; fi
+    exec timeout -k 2 25 protonvpn disconnect
+    ;;
+  connect)
+    # A successful disconnect can return before NetworkManager has finished
+    # removing that exact profile. Wait it out; don't mistake it for a new VPN.
+    if [[ $tunnel != *$'\n'* && $tunnel == "ProtonVPN $server:"*":$uuid:"* ]]; then exit 75; fi
+    [[ -z $tunnel ]] || exit 77
+    exec timeout -k 2 45 protonvpn connect "$server"
+    ;;
+  verify)
+    [[ -n $tunnel ]] || exit 1
+    if [[ $tunnel != *$'\n'* && $tunnel == "ProtonVPN $server:activating:"* ]]; then exit 1; fi
+    [[ $tunnel != *$'\n'* && $tunnel == "ProtonVPN $server:activated:"* ]] || exit 77
+    device=${tunnel##*:}
+    [[ -n $device && $device != -- ]] || exit 1
+    # Bind the existing public-IP check to the tunnel: the normal route or a
+    # proxy must not be able to return a false success while the VPN is broken.
+    exec curl -q --noproxy '*' --interface "if!$device" --fail --silent \
+      --max-time 6 --output /dev/null https://checkip.amazonaws.com
+    ;;
+  *) exit 2 ;;
+esac

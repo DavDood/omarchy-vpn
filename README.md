@@ -108,6 +108,7 @@ Configure these in **Setup › Plugins**, or in the widget's entry in
 | Setting | Default | What it does |
 |---------|---------|--------------|
 | `refreshIntervalSec` | `15` | How often the connection status is polled |
+| `recoverProtonAfterSleep` | `true` | Check the previously active Proton session when Wi-Fi or Ethernet returns after sleep. On `ExpiredCertificate`, reconnect to the same server and verify through the tunnel at `https://checkip.amazonaws.com`. A manual action cancels pending recovery. Proton's existing kill-switch policy applies: traffic can go direct during reconnection unless permanent blocking is enabled. |
 | `preferredBackend` | `Auto` | Which tool the panel opens on. `Auto` picks whichever is connected |
 | `favoriteCountries` | `CH,NL,US` | Country codes pinned to the top of the Proton VPN and Mullvad lists. Windscribe has no codes, so it matches names instead — see below |
 | `hiddenBackends` | *(empty)* | Tools the widget ignores entirely: `proton`, `mullvad`, `windscribe`, `warp`, `networkmanager`, `amneziawg`. The gear inside the panel writes this |

@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell.Io
 import "model/Shared.js" as Shared
 import "model/Proton.js" as Proton
+import "recovery" as Recovery
 
 // Proton VPN backend, driven by the `protonvpn` CLI. Implements the backend
 // contract documented in VpnController.qml.
@@ -31,8 +32,17 @@ Item {
   // Set the first time a subcommand is refused for want of an account, and the
   // reason this backend stops asking. See noteAuth().
   property bool signedOut: false
-  property string actionStatus: ""
-  property string lastError: ""
+  property string _actionStatus: ""
+  property string _lastError: ""
+  readonly property string actionStatus: _actionStatus || Recovery.ProtonResume.progress
+  readonly property string lastError: _lastError || Recovery.ProtonResume.error
+  property bool shown: true
+  readonly property bool recoveryEnabled: detected && shown && setting("recoverProtonAfterSleep", true)
+  onRecoveryEnabledChanged: Recovery.ProtonResume.enabled = recoveryEnabled
+  Connections {
+    target: Recovery.ProtonResume
+    function onRefreshRequested() { if (root.recoveryEnabled) root.refreshNow() }
+  }
 
   // Switches the panel draws under the detail rows. Values come from
   // `protonvpn config list`; the widget stores none of them.
@@ -48,9 +58,9 @@ Item {
   // -1 follows the CLI, 0/1 while a connect/disconnect is still in flight.
   property int _desired: -1
 
-  readonly property bool connected: _desired === -1 ? status.connected : (_desired === 1)
+  readonly property bool connected: _desired === -1 ? (status.connected || Recovery.ProtonResume.repairing) : (_desired === 1)
   readonly property bool busy: connectProcess.running || statusProcess.running
-  readonly property string summary: Proton.protonSummary(status)
+  readonly property string summary: Recovery.ProtonResume.progress || Recovery.ProtonResume.error || Proton.protonSummary(status)
   readonly property var details: Proton.protonDetails(status)
   readonly property var favorites: Shared.favoriteCodes(setting("favoriteCountries", "CH,NL,US"))
   readonly property string emptyText: signedOut
@@ -171,7 +181,7 @@ Item {
     }
     if (!Proton.protonAuthRequired(String(err || "") + "\n" + String(out || ""))) return false
     root.signedOut = true
-    root.lastError = Proton.PROTON_SIGNIN_HINT
+    root._lastError = Proton.PROTON_SIGNIN_HINT
     return true
   }
 
@@ -186,7 +196,7 @@ Item {
     pending[key] = value
     _pendingToggles = pending
 
-    lastError = ""
+    _lastError = ""
     _toggleKey = key
     toggleProcess.command = Proton.protonCli(args)
     toggleProcess.running = true
@@ -227,8 +237,8 @@ Item {
   function connectTo(target) {
     if (!detected || connectProcess.running || !target) return
     _desired = 1
-    lastError = ""
-    actionStatus = "Connecting to " + target.label + "…"
+    _lastError = ""
+    _actionStatus = "Connecting to " + target.label + "…"
     connectProcess.command = Proton.protonCli(["connect"].concat(target.args || []))
     connectProcess.running = true
   }
@@ -236,8 +246,8 @@ Item {
   function disconnect() {
     if (!detected || connectProcess.running) return
     _desired = 0
-    lastError = ""
-    actionStatus = "Disconnecting…"
+    _lastError = ""
+    _actionStatus = "Disconnecting…"
     connectProcess.command = Proton.protonCli(["disconnect"])
     connectProcess.running = true
   }
@@ -265,7 +275,7 @@ Item {
     onTriggered: {
       if (Object.keys(root._pendingToggles).length === 0) return
       root._pendingToggles = ({})
-      root.lastError = "Proton VPN did not apply that setting."
+      root._lastError = "Proton VPN did not apply that setting."
     }
   }
 
@@ -316,13 +326,16 @@ Item {
     running: false
     // Through a shell, so a missing nmcli is exit 127 and the retry path in
     // protonProbe() rather than a process that never starts and never exits.
-    command: ["sh", "-c", "exec nmcli -t -f NAME,STATE connection show --active"]
+    command: ["sh", "-c", "LC_ALL=C exec nmcli -t -f NAME,STATE,UUID connection show --active"]
     stdout: StdioCollector { id: tunnelStdout; waitForEnd: true }
     onExited: function(exitCode) {
+      var raw = String(tunnelStdout.text || "")
+      if (root.recoveryEnabled)
+        Recovery.ProtonResume.observed = exitCode === 0 ? Proton.protonResumeSession(raw) : null
       var verdict = Proton.protonProbe({
         signedOut: root.signedOut,
         exitCode: exitCode,
-        raw: String(tunnelStdout.text || ""),
+        raw: raw,
         lastTunnel: root._lastTunnel,
         sinceStatus: root._sinceStatus
       })
@@ -345,9 +358,9 @@ Item {
         root.applyStatus(String(statusStdout.text || ""))
         // Status succeeds while signed out, so clearing unconditionally would
         // wipe the one line telling the user why the panel is empty.
-        root.lastError = root.signedOut ? Proton.PROTON_SIGNIN_HINT : ""
+        root._lastError = root.signedOut ? Proton.PROTON_SIGNIN_HINT : ""
       } else {
-        root.lastError = Shared.elide(String(statusStderr.text || statusStdout.text || "") || "Could not read Proton VPN status", 140)
+        root._lastError = Shared.elide(String(statusStderr.text || statusStdout.text || "") || "Could not read Proton VPN status", 140)
         // Unanswered: the probe retries on its slow clock even if nothing moved.
         root._lastTunnel = null
       }
@@ -368,12 +381,12 @@ Item {
       if (exitCode !== 0) {
         root._desired = -1
         if (!refused) {
-          root.lastError = Shared.elide(connectErr || connectOut || "Proton VPN command failed", 140)
+          root._lastError = Shared.elide(connectErr || connectOut || "Proton VPN command failed", 140)
         }
       } else {
-        root.lastError = ""
+        root._lastError = ""
       }
-      root.actionStatus = ""
+      root._actionStatus = ""
       settleTimer.ticks = 0
       settleTimer.restart()
       root.refreshNow()
@@ -405,7 +418,7 @@ Item {
     stderr: StdioCollector { id: toggleStderr; waitForEnd: true }
     onExited: function(exitCode) {
       if (exitCode !== 0) {
-        root.lastError = Shared.elide(
+        root._lastError = Shared.elide(
           String(toggleStderr.text || toggleStdout.text || "") || "Proton VPN refused that setting", 140)
         root.clearPending(root._toggleKey)
       }
@@ -437,10 +450,10 @@ Item {
       var unreadable = "Could not read the country list. Check: protonvpn countries list"
       root.countriesLoaded = true
       if (exitCode !== 0) {
-        root.lastError = Shared.elide(err || out || unreadable, 140)
+        root._lastError = Shared.elide(err || out || unreadable, 140)
       } else {
         root.countries = Proton.parseProtonCountries(out)
-        if (root.countries.length === 0) root.lastError = unreadable
+        if (root.countries.length === 0) root._lastError = unreadable
       }
       pumpTimer.restart()
     }

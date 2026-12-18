@@ -114,12 +114,45 @@ function protonTunnel(raw) {
   var found = []
   var lines = String(raw || "").split("\n")
   for (var i = 0; i < lines.length; i++) {
-    var match = lines[i].trim().match(/^((?:[^\\:]|\\.)*):([^:]*)$/)
+    var line = lines[i].trim().replace(/:[0-9a-f-]{36}$/i, "")
+    var match = line.match(/^((?:[^\\:]|\\.)*):([^:]*)$/)
     if (!match) continue
     var name = match[1].replace(/\\(.)/g, "$1")
     if (/^ProtonVPN /.test(name)) found.push(name + ":" + match[2])
   }
   return found.sort().join("\n")
+}
+
+// A display name is enough to invalidate cached status. Taking a tunnel down
+// requires its UUID too: a fresh connection to the same server isn't ours.
+function protonResumeSession(raw) {
+  var lines = String(raw || "").split("\n").filter(function(line) { return /^ProtonVPN /.test(line) })
+  if (lines.length !== 1) return null
+  var match = lines[0].match(/^ProtonVPN ([A-Z0-9][A-Z0-9-]{0,31}#[0-9]{1,6}):activated:([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i)
+  return match ? { server: match[1], uuid: match[2] } : null
+}
+
+// --verbose sends this invocation's logs to stderr. "Current certificate will
+// expire" is also printed for still-valid certificates and must not trigger
+// a disconnect. Ordinary stdout can say Connected in either case.
+function protonCertificateExpired(stderr) {
+  return /\| WARNING \| Reached connection error state: ExpiredCertificate(?:\s|\(|$)/m.test(String(stderr || ""))
+}
+
+// Wait for the physical route; retry a failed connect or verification once.
+// In particular a late verification failure never
+// starts another connect after somebody may have deliberately disconnected.
+function protonResumeNext(step, code, expired, attempts) {
+  if (code === 77) return "idle" // target removed or replaced
+  if (step === "route") {
+    if (code === 0) return "check"
+    return attempts < 20 ? "route" : "unavailable"
+  }
+  if (step === "check") return expired ? "disconnect" : (code === 0 ? "idle" : "unchecked")
+  if (code !== 0) return (step === "connect" || step === "verify") && attempts < 2 ? step : "failed"
+  if (step === "disconnect") return "connect"
+  if (step === "connect") return "verify"
+  return "done"
 }
 
 // `protonvpn status` prints a plain-text block, not JSON:
